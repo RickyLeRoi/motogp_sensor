@@ -998,18 +998,16 @@ class MotoGPPulseliveLiveCoordinator(DataUpdateCoordinator[dict[str, Any] | None
                         return None
                     resp.raise_for_status()
                     raw = await resp.json(content_type=None)
-        except asyncio.TimeoutError:
-            _LOGGER.debug("Pulselive live timing request timed out")
+        # 20261221 ** RG #live_errors_reported_as_success
+        except asyncio.TimeoutError as err:
             self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            return None
+            raise UpdateFailed("Pulselive live timing request timed out") from err
         except aiohttp.ClientError as err:
-            _LOGGER.debug("Pulselive live timing HTTP error: %s", err)
             self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            return None
+            raise UpdateFailed(f"Pulselive live timing HTTP error: {err}") from err
         except Exception as err:
-            _LOGGER.debug("Pulselive live timing unexpected error: %s", err)
             self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            return None
+            raise UpdateFailed(f"Pulselive live timing unexpected error: {err}") from err
 
         data = _normalize_pulselive_live(raw)
         if data is None:
@@ -1058,18 +1056,16 @@ class MotoGPOfficialLiveCoordinator(DataUpdateCoordinator[dict[str, Any] | None]
                         return None
                     resp.raise_for_status()
                     raw = await resp.json(content_type=None)
-        except asyncio.TimeoutError:
-            _LOGGER.debug("Official live timing request timed out")
+        # 20261221 ** RG #live_errors_reported_as_success
+        except asyncio.TimeoutError as err:
             self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            return None
+            raise UpdateFailed("Official live timing request timed out") from err
         except aiohttp.ClientError as err:
-            _LOGGER.debug("Official live timing HTTP error: %s", err)
             self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            return None
+            raise UpdateFailed(f"Official live timing HTTP error: {err}") from err
         except Exception as err:
-            _LOGGER.debug("Official live timing unexpected error: %s", err)
             self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            return None
+            raise UpdateFailed(f"Official live timing unexpected error: {err}") from err
 
         if not isinstance(raw, dict):
             self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)

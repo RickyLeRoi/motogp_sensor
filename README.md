@@ -86,7 +86,7 @@ Nine built-in device triggers for use in HA automations:
 ## Setup
 
 1. Go to **Settings → Devices & Services → Add Integration**
-2. Search for **MotoGP Sensor** and follow the configuration steps:
+2. Search for **MotoGP Sensor** and follow the configuration steps (only one instance can be added):
    - Choose a device name
    - Select which sensors to enable
    - Pick a live timing source (Pulselive recommended)
@@ -115,6 +115,8 @@ To change options after setup, go to **Settings → Devices & Services → MotoG
 | Official (experimental) | `www.motogp.com/en/json/live_timing` | Same backend, different URL |
 
 Live timing is polled every **10 seconds** when a session is active, and every **5 minutes** otherwise.
+
+If a live timing request fails (timeout or HTTP error), that source is marked as failed: live sensors fall back to Pulselive or become unavailable until the next successful poll. No active session is not an error.
 
 ---
 

@@ -77,13 +77,20 @@ class MotoGPLiveSensorBase(MotoGPAuxEntity, SensorEntity):
         source = reg.get(KEY_ACTIVE_LIVE_SOURCE, LIVE_SOURCE_PULSELIVE)
         if source == LIVE_SOURCE_OFFICIAL:
             coord = reg.get(KEY_OFFICIAL_LIVE_COORDINATOR)
-            if coord is not None and isinstance(coord.data, dict):
+            # 20261221 ** RG #stale_live_data_after_update_failed
+            if (
+                coord is not None
+                and coord.last_update_success
+                and isinstance(coord.data, dict)
+            ):
                 # Only use official data when schema is known
                 if coord.data.get("schema_known", True):
                     return coord.data
         # Pulselive is the default / fallback
         coord = reg.get(KEY_PULSELIVE_LIVE_COORDINATOR)
-        return coord.data if (coord is not None) else None
+        if coord is None or not coord.last_update_success:
+            return None
+        return coord.data
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -676,7 +683,7 @@ class MotoGPOfficialLiveDiagnosticSensor(MotoGPLiveSensorBase):
         coord = reg.get(KEY_OFFICIAL_LIVE_COORDINATOR)
         if coord is None:
             return "Disabled"
-        if coord.data is None:
+        if coord.data is None or not coord.last_update_success:
             return "Unavailable"
         if isinstance(coord.data, dict):
             if coord.data.get("schema_known", True):
