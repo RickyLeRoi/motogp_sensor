@@ -8,16 +8,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import DOMAIN, KEY_NO_SPOILER_MANAGER
 from .entity import MotoGPAuxEntity, default_object_id, set_suggested_object_id
 from .no_spoiler import NoSpoilerModeManager
 
-_NO_SPOILER_SWITCH_ENTRY_KEY = "no_spoiler_switch_entry_id"
 
-
-class MotoGPNoSpoilerSwitch(MotoGPAuxEntity, SwitchEntity, RestoreEntity):
+class MotoGPNoSpoilerSwitch(MotoGPAuxEntity, SwitchEntity):
     """Switch entity to activate / deactivate No Spoiler Mode globally."""
 
     _attr_translation_key = "no_spoiler_mode"
@@ -65,15 +62,13 @@ async def async_setup_entry(
 
     entities: list[SwitchEntity] = []
 
-    # No Spoiler switch is global — register only for the first entry that loads.
-    if manager is not None and not domain_root.get(_NO_SPOILER_SWITCH_ENTRY_KEY):
-        domain_root[_NO_SPOILER_SWITCH_ENTRY_KEY] = entry.entry_id
-        device_name = entry.data.get("sensor_name", "MotoGP")
+    # 20270101 ** RG #switch_lost_on_reload
+    if manager is not None:
         entity = MotoGPNoSpoilerSwitch(
             manager,
             "motogp_sensor_no_spoiler_mode",
             entry.entry_id,
-            device_name,
+            entry.data.get("sensor_name", "MotoGP"),
         )
         set_suggested_object_id(entity, default_object_id("no_spoiler_mode"))
         entities.append(entity)

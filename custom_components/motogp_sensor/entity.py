@@ -5,8 +5,9 @@ import asyncio
 from contextlib import suppress
 import json
 from pathlib import Path
+from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -18,6 +19,13 @@ from .const import (
     DOMAIN,
     ENTITY_NAME_MODE_LEGACY,
     ENTITY_NAME_MODE_LOCALIZED,
+    KEY_ACTIVE_LIVE_SOURCE,
+    KEY_NO_SPOILER_MANAGER,
+    KEY_OFFICIAL_LIVE_COORDINATOR,
+    KEY_PULSELIVE_LIVE_COORDINATOR,
+    LIVE_SOURCE_AUTO,
+    LIVE_SOURCE_OFFICIAL,
+    LIVE_SOURCE_PULSELIVE,
 )
 
 _TRANSLATIONS_DIR = Path(__file__).parent / "translations"
@@ -182,6 +190,22 @@ def set_suggested_object_id(entity: Entity, object_id: str | None) -> None:
         entity._attr_suggested_object_id = object_id  # noqa: SLF001
 
 
+# ── Live sources ──────────────────────────────────────────────────────────────
+
+# 20270101 ++ RG #auto_fallback
+_LIVE_ORDER: dict[str, tuple[str, ...]] = {
+    LIVE_SOURCE_PULSELIVE: (KEY_PULSELIVE_LIVE_COORDINATOR,),
+    LIVE_SOURCE_OFFICIAL: (KEY_OFFICIAL_LIVE_COORDINATOR, KEY_PULSELIVE_LIVE_COORDINATOR),
+    LIVE_SOURCE_AUTO: (KEY_PULSELIVE_LIVE_COORDINATOR, KEY_OFFICIAL_LIVE_COORDINATOR),
+}
+
+
+def live_coordinator_keys(reg: dict[str, Any]) -> tuple[str, ...]:
+    """The live coordinators the chosen source may read, in order of preference."""
+    source = reg.get(KEY_ACTIVE_LIVE_SOURCE, LIVE_SOURCE_PULSELIVE)
+    return _LIVE_ORDER.get(source, _LIVE_ORDER[LIVE_SOURCE_PULSELIVE])
+
+
 # ── Base entity classes ───────────────────────────────────────────────────────
 
 
@@ -196,6 +220,29 @@ def _build_device_info(entry_id: str, device_name: str) -> dict:
         model="Live Timing",
         entry_type=DeviceEntryType.SERVICE,
     )
+
+
+# 20270101 ++ RG #no_spoiler
+class SpoilerMixin(Entity):
+    """Entities that go through `_visible` freeze while No Spoiler Mode is on."""
+
+    _reveals_results = True
+
+    def _visible(self, current: Any) -> Any:
+        manager = self.hass.data.get(DOMAIN, {}).get(KEY_NO_SPOILER_MANAGER)
+        if manager is None or not self._reveals_results:
+            return current
+        return manager.visible(self.unique_id, current)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        manager = self.hass.data.get(DOMAIN, {}).get(KEY_NO_SPOILER_MANAGER)
+        if manager is not None and self._reveals_results:
+            self.async_on_remove(manager.add_listener(self._handle_spoiler_mode))
+
+    @callback
+    def _handle_spoiler_mode(self, _active: bool) -> None:
+        self.async_write_ha_state()
 
 
 class MotoGPBaseEntity(CoordinatorEntity):

@@ -22,13 +22,25 @@ from .const import (
     KEY_SEASON_COORDINATOR,
     KEY_STANDINGS_COORDINATOR,
     KEY_WEATHER_COORDINATOR,
-    LIVE_SOURCE_OFFICIAL,
     LIVE_SOURCE_PULSELIVE,
 )
-from .entity import MotoGPAuxEntity, MotoGPBaseEntity, default_object_id, set_suggested_object_id
-from .helpers import circuit_name, compute_fastest_lap, extract_session_schedule, find_next_event
-
-
+from .entity import (
+    MotoGPAuxEntity,
+    MotoGPBaseEntity,
+    SpoilerMixin,
+    default_object_id,
+    live_coordinator_keys,
+    set_suggested_object_id,
+)
+from .helpers import (
+    circuit_name,
+    compute_fastest_lap,
+    event_country,
+    event_id,
+    event_round,
+    extract_session_schedule,
+    find_next_event,
+)
 
 
 # ── Base classes ──────────────────────────────────────────────────────────────
@@ -50,7 +62,20 @@ class MotoGPBaseSensor(MotoGPBaseEntity, SensorEntity):
         self._attr_translation_key = translation_key
 
 
-class MotoGPLiveSensorBase(MotoGPAuxEntity, SensorEntity):
+# 20270101 ++ RG #no_spoiler
+class MotoGPResultsSensor(SpoilerMixin, MotoGPBaseSensor):
+    """Base for the static sensors that reveal who won."""
+
+    @property
+    def _results(self) -> Any:
+        return self._visible(self.coordinator.data if super().available else None)
+
+    @property
+    def available(self) -> bool:
+        return self._results is not None
+
+
+class MotoGPLiveSensorBase(SpoilerMixin, MotoGPAuxEntity, SensorEntity):
     """
     Base for live sensors that listen to both live coordinators.
 
@@ -72,25 +97,22 @@ class MotoGPLiveSensorBase(MotoGPAuxEntity, SensorEntity):
         return self._get_live_data() is not None
 
     def _get_live_data(self) -> dict[str, Any] | None:
-        """Return data from the currently active live coordinator, with fallback."""
+        """What this sensor may show of the live data."""
+        return self._visible(self._current_live_data())
+
+    def _current_live_data(self) -> dict[str, Any] | None:
+        """Data of the first live coordinator that has some, in order of preference."""
         reg = self.hass.data.get(DOMAIN, {}).get(self._entry_id, {})
-        source = reg.get(KEY_ACTIVE_LIVE_SOURCE, LIVE_SOURCE_PULSELIVE)
-        if source == LIVE_SOURCE_OFFICIAL:
-            coord = reg.get(KEY_OFFICIAL_LIVE_COORDINATOR)
+        # 20270101 ** RG #auto_fallback
+        for key in live_coordinator_keys(reg):
+            coord = reg.get(key)
             # 20261221 ** RG #stale_live_data_after_update_failed
-            if (
-                coord is not None
-                and coord.last_update_success
-                and isinstance(coord.data, dict)
-            ):
-                # Only use official data when schema is known
-                if coord.data.get("schema_known", True):
-                    return coord.data
-        # Pulselive is the default / fallback
-        coord = reg.get(KEY_PULSELIVE_LIVE_COORDINATOR)
-        if coord is None or not coord.last_update_success:
-            return None
-        return coord.data
+            if coord is None or not coord.last_update_success:
+                continue
+            # Only use official data when schema is known
+            if isinstance(coord.data, dict) and coord.data.get("schema_known", True):
+                return coord.data
+        return None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -135,27 +157,8 @@ class MotoGPNextRaceSensor(MotoGPBaseSensor):
         if not event:
             return None
 
-        # country is a top-level event field: {"iso": "TH", "name": "Thailand", ...}
-        country_obj = event.get("country")
-        country: str | None = None
-        if isinstance(country_obj, dict):
-            country = country_obj.get("name") or country_obj.get("iso")
-        elif country_obj:
-            country = str(country_obj)
-
-        # round: derive from legacy_id (eventId for MotoGP categoryId==1),
-        # fall back to 1-based position in the events list
-        round_number: int | None = None
-        legacy_id = event.get("legacy_id")
-        if isinstance(legacy_id, list):
-            for entry in legacy_id:
-                if isinstance(entry, dict) and entry.get("categoryId") == 1:
-                    with suppress(Exception):
-                        round_number = int(entry["eventId"])
-                    break
-        if round_number is None:
-            with suppress(Exception):
-                round_number = events.index(event) + 1
+        country = event_country(event)
+        round_number = event_round(event, events)
 
         # circuit details
         circuit_obj = event.get("circuit") or {}
@@ -184,7 +187,9 @@ class MotoGPNextRaceSensor(MotoGPBaseSensor):
             season_year = data.get("season_year")
 
         # session schedule
-        next_sessions: list[dict] = data.get("next_event_sessions") or []
+        next_sessions: list[dict] = []
+        if event_id(event) == data.get("next_event_id"):
+            next_sessions = data.get("next_event_sessions") or []
         schedule = extract_session_schedule(next_sessions)
 
         return {
@@ -199,16 +204,7 @@ class MotoGPNextRaceSensor(MotoGPBaseSensor):
             "country": country,
             "date_start": event.get("date_start") or event.get("dateStart"),
             "date_end": event.get("date_end") or event.get("dateEnd"),
-            "first_practice_start_local": schedule["first_practice_start_local"],
-            "first_practice_start_utc": schedule["first_practice_start_utc"],
-            "second_practice_start_local": schedule["second_practice_start_local"],
-            "second_practice_start_utc": schedule["second_practice_start_utc"],
-            "third_practice_start_local": schedule["third_practice_start_local"],
-            "third_practice_start_utc": schedule["third_practice_start_utc"],
-            "qualifying_start_local": schedule["qualifying_start_local"],
-            "qualifying_start_utc": schedule["qualifying_start_utc"],
-            "race_start_local": schedule["race_start_local"],
-            "race_start_utc": schedule["race_start_utc"],
+            **schedule,
         }
 
 
@@ -240,7 +236,7 @@ class MotoGPCurrentSeasonSensor(MotoGPBaseSensor):
         }
 
 
-class MotoGPRiderStandingsSensor(MotoGPBaseSensor):
+class MotoGPRiderStandingsSensor(MotoGPResultsSensor):
     """MotoGP rider standings — state is rider count, attributes hold full list."""
 
     _attr_icon = "mdi:podium"
@@ -248,7 +244,7 @@ class MotoGPRiderStandingsSensor(MotoGPBaseSensor):
 
     @property
     def native_value(self) -> int | None:
-        data = self.coordinator.data
+        data = self._results
         if not isinstance(data, dict):
             return None
         standings = data.get("rider_standings") or []
@@ -256,7 +252,7 @@ class MotoGPRiderStandingsSensor(MotoGPBaseSensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        data = self.coordinator.data
+        data = self._results
         if not isinstance(data, dict):
             return None
         return {
@@ -266,21 +262,21 @@ class MotoGPRiderStandingsSensor(MotoGPBaseSensor):
         }
 
 
-class MotoGPLastRaceResultsSensor(MotoGPBaseSensor):
+class MotoGPLastRaceResultsSensor(MotoGPResultsSensor):
     """Results of the last completed MotoGP race."""
 
     _attr_icon = "mdi:trophy"
 
     @property
     def native_value(self) -> str | None:
-        data = self.coordinator.data
+        data = self._results
         if not isinstance(data, dict):
             return None
         return data.get("event_name")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        data = self.coordinator.data
+        data = self._results
         if not isinstance(data, dict):
             return None
         return {
@@ -299,6 +295,7 @@ class MotoGPSessionStatusSensor(MotoGPLiveSensorBase):
     """Current session status (In Progress, Finished, etc.)."""
 
     _attr_icon = "mdi:traffic-light"
+    _reveals_results = False
 
     @property
     def native_value(self) -> str | None:
@@ -327,6 +324,7 @@ class MotoGPCurrentSessionSensor(MotoGPLiveSensorBase):
     """Current session abbreviation (RAC, Q1, FP1, SPR, etc.)."""
 
     _attr_icon = "mdi:cog-play"
+    _reveals_results = False
 
     @property
     def native_value(self) -> str | None:
@@ -594,6 +592,7 @@ class MotoGPSessionTimeRemainingSensor(MotoGPLiveSensorBase):
     """
 
     _attr_icon = "mdi:timer-sand"
+    _reveals_results = False
 
     @property
     def native_value(self) -> str | None:
@@ -627,6 +626,7 @@ class MotoGPLiveTimingSourceSensor(MotoGPLiveSensorBase):
     """Which live timing source is currently providing data."""
 
     _attr_icon = "mdi:antenna"
+    _reveals_results = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
@@ -670,6 +670,7 @@ class MotoGPOfficialLiveDiagnosticSensor(MotoGPLiveSensorBase):
     """Health status of the official motogp.com live timing source."""
 
     _attr_icon = "mdi:stethoscope"
+    _reveals_results = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
@@ -711,7 +712,7 @@ class MotoGPOfficialLiveDiagnosticSensor(MotoGPLiveSensorBase):
         return attrs
 
 
-class MotoGPConstructorStandingsSensor(MotoGPBaseSensor):
+class MotoGPConstructorStandingsSensor(MotoGPResultsSensor):
     """MotoGP constructor/team championship standings."""
 
     _attr_icon = "mdi:trophy-outline"
@@ -719,17 +720,17 @@ class MotoGPConstructorStandingsSensor(MotoGPBaseSensor):
 
     @property
     def native_value(self) -> int | None:
-        data = self.coordinator.data
-        if not isinstance(data, list):
+        data = self._results
+        if not isinstance(data, dict):
             return None
-        return len(data)
+        return len(data["teams"])
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        data = self.coordinator.data
-        if not isinstance(data, list):
+        data = self._results
+        if not isinstance(data, dict):
             return None
-        return {"standings": data}
+        return {"standings": data["teams"], "constructors": data["constructors"]}
 
 
 class MotoGPWeatherSensor(MotoGPBaseSensor):

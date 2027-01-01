@@ -17,8 +17,8 @@ from .const import DOMAIN
 # to_state=None means "any state change" (fires on every update)
 _TRIGGER_MAP: dict[str, tuple[str, str, str | None]] = {
     # Race / calendar
-    "race_week_started": ("race_week", "binary_sensor", "on"),
-    "race_week_ended": ("race_week", "binary_sensor", "off"),
+    "race_week_started": ("race_week_binary", "binary_sensor", "on"),
+    "race_week_ended": ("race_week_binary", "binary_sensor", "off"),
     # Session status changes
     "session_in_progress": ("session_status", "sensor", "In Progress"),
     "session_finished": ("session_status", "sensor", "Finished"),

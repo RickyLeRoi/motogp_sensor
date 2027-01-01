@@ -1,13 +1,16 @@
 """No Spoiler Mode manager for the MotoGP Sensor integration.
 
 A single global instance controls the mode state across all config entries.
-When active, live coordinators freeze their entity state (still fetch and cache
-data internally).  On deactivation, registered listeners trigger a catch-up.
+While it is active, the entities that would reveal a result keep showing what
+they showed before it was switched on; the coordinators go on reading.  What was
+shown is kept in memory only: after a restart those entities are unavailable
+until the mode is switched off.
 """
 from __future__ import annotations
 
 from collections.abc import Callable
 import logging
+from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -22,8 +25,7 @@ class NoSpoilerModeManager:
     """Global manager for No Spoiler Mode state across all motogp_sensor config entries.
 
     Persists state in HA storage so it survives restarts.  Listeners are called
-    whenever the state changes; each config entry can register one listener to
-    drive catch-up and entity refresh on deactivation.
+    whenever the state changes, so entities can catch up on deactivation.
     """
 
     def __init__(self, hass: HomeAssistant) -> None:
@@ -31,6 +33,7 @@ class NoSpoilerModeManager:
         self._active = False
         self._store: Store = Store(hass, _STORAGE_VERSION, _STORAGE_KEY)
         self._listeners: list[Callable[[bool], None]] = []
+        self._shown: dict[str, Any] = {}
 
     async def async_load(self) -> None:
         """Load persisted state from storage.  Must be called once during async_setup."""
@@ -48,6 +51,13 @@ class NoSpoilerModeManager:
     def is_active(self) -> bool:
         """Return True when No Spoiler Mode is active."""
         return self._active
+
+    # 20270101 ++ RG #no_spoiler
+    def visible(self, key: str, current: Any) -> Any:
+        """What entity `key` may show: `current`, or the last one from before the mode."""
+        if not self._active:
+            self._shown[key] = current
+        return self._shown.get(key)
 
     def add_listener(self, callback: Callable[[bool], None]) -> Callable[[], None]:
         """Register a listener that is called when the active state changes.

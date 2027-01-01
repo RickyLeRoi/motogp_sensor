@@ -36,30 +36,35 @@ Real-time data sourced from Pulselive (recommended) or the official motogp.com t
 | Pit Stops | Count of riders currently in pit with a full rider list |
 
 ### 📅 Season Data
-Polled once daily from the Pulselive REST API:
+Polled once daily from the Pulselive REST API, or again after 5 minutes when a read fails. Test days are left out.
 
 | Sensor / Entity | Description |
 |-----------------|-------------|
-| Next Race | Name, circuit, country, and dates of the next event |
+| Next Race | Name, circuit, country, dates and session times of the next race; during a race weekend, that race until it is over |
 | Current Season | Active season year with totals |
 | Rider Standings | Full championship standings list |
-| Constructor Standings | Team/constructor championship standings |
+| Constructor Standings | Team championship in `standings`, constructor championship in `constructors` |
 | Last Race Results | Classification of the most recently completed race |
 | Season Calendar | HA Calendar entity with all GP events |
+
+Until the first race of a new season is over, standings and last race are those of the previous one.
 
 ### 🔴 Binary Sensors
 | Sensor | Description |
 |--------|-------------|
 | Race Week | ON during a MotoGP race weekend (configurable window start day + 3 h grace period) |
-| Live Timing Online | ON when at least one live timing source is reachable |
+| Live Timing Online | ON when the chosen live timing source answers, even with no session running |
 
 ### 🎛️ Controls & Diagnostics
 | Entity | Description |
 |--------|-------------|
-| No Spoiler Mode | Switch — hides live/race result data when travelling or watching on delay |
+| No Spoiler Mode | Switch — freezes results, standings and live positions at what they showed before, when travelling or watching on delay |
 | Live Source | Select — choose between Pulselive, Official, or Auto |
 | Live Timing Source | Diagnostic sensor showing the active live feed |
 | Official Live Timing Diagnostic | Health status of the official motogp.com feed |
+
+#### No Spoiler Mode
+While it is on, last race, both standings and the live sensors that tell who is ahead (positions, leader, top three, rider list, laps, pit stops) stay as they were when you switched it on. Session status, current session, calendar and weather go on as usual. Switching it off updates everything at once. After a restart of Home Assistant the frozen sensors are unavailable until you switch it off.
 
 ### 📆 Device Automations
 Nine built-in device triggers for use in HA automations:
@@ -111,12 +116,23 @@ To change options after setup, go to **Settings → Devices & Services → MotoG
 
 | Source | Endpoint | Notes |
 |--------|----------|-------|
-| Pulselive (default) | `api.motogp.pulselive.com/motogp/v1` | REST + live-timing-lite polling |
+| Pulselive (default) | `api.pulselive.motogp.com/motogp` | REST + live-timing-lite polling |
 | Official (experimental) | `www.motogp.com/en/json/live_timing` | Same backend, different URL |
 
 Live timing is polled every **10 seconds** when a session is active, and every **5 minutes** otherwise.
 
-If a live timing request fails (timeout or HTTP error), that source is marked as failed: live sensors fall back to Pulselive or become unavailable until the next successful poll. No active session is not an error.
+If a live timing request fails (timeout or HTTP error), that source is marked as failed: with `official` the live sensors fall back to Pulselive, with `auto` Pulselive falls back to the official source, otherwise they become unavailable until the next successful poll. During a session, failed requests are retried every 10 seconds for about 5 minutes. No active session is not an error.
+
+---
+
+## Development
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements_test.txt
+.venv/bin/pytest
+```
+
+The tests run the integration inside a test Home Assistant, on trimmed real answers of the API (`tests/fixtures`). They need no network.
 
 ---
 

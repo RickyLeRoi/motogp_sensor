@@ -19,12 +19,19 @@ LIVE_SOURCE_AUTO = "auto"
 # ── Polling intervals (seconds) ──────────────────────────────────────────────
 LIVE_POLLING_ACTIVE_SEC = 10   # session in progress
 LIVE_POLLING_IDLE_SEC = 300    # no active session
+# 20270101 ++ RG #live_retry failures in a row that still get the session pace (5 minutes)
+LIVE_MAX_FAST_RETRIES = 30
+# 20270101 ++ RG #daily_retry data read once a day must not wait a day after an error
+DAILY_POLLING_HOURS = 24
+DAILY_RETRY_SEC = 300
 
 # ── HTTP request timeout (seconds) ──────────────────────────────────────────
 REQUEST_TIMEOUT = 10
 
 # ── Pulselive REST API ───────────────────────────────────────────────────────
-PULSELIVE_BASE_URL = "https://api.motogp.pulselive.com/motogp/v1"
+# 20270101 ** RG #api_host the old host sits under pulselive.com, which ad blockers refuse
+PULSELIVE_ROOT_URL = "https://api.pulselive.motogp.com/motogp"
+PULSELIVE_BASE_URL = f"{PULSELIVE_ROOT_URL}/v1"
 
 PULSELIVE_LIVE_TIMING_URL = f"{PULSELIVE_BASE_URL}/timing-gateway/livetiming-lite"
 PULSELIVE_SEASONS_URL = f"{PULSELIVE_BASE_URL}/results/seasons"
@@ -37,16 +44,11 @@ PULSELIVE_SESSION_CLASSIFICATION_URL = (
     f"{PULSELIVE_BASE_URL}/results/session/{{uuid}}/classification"
 )
 
-# Format with .format(season_uuid=..., category_uuid=...)
+# 20270101 ** RG #standings_v2 v1 answers 410 "deprecated"
+# Format with .format(season_uuid=..., category_uuid=..., kind="rider" | "team" | "constructor")
 PULSELIVE_STANDINGS_URL = (
-    f"{PULSELIVE_BASE_URL}/results/standings"
-    "?seasonUuid={season_uuid}&categoryUuid={category_uuid}"
-)
-
-# Constructor/team standings (same endpoint, type=team)
-PULSELIVE_TEAM_STANDINGS_URL = (
-    f"{PULSELIVE_BASE_URL}/results/standings"
-    "?seasonUuid={season_uuid}&categoryUuid={category_uuid}&type=team"
+    f"{PULSELIVE_ROOT_URL}/v2/results/world-standings"
+    "?season={season_uuid}&category={category_uuid}&type={kind}"
 )
 
 # ── Official / experimental source ──────────────────────────────────────────
@@ -97,11 +99,6 @@ KEY_OFFICIAL_LIVE_COORDINATOR = "official_live_coordinator"
 KEY_ACTIVE_LIVE_SOURCE = "active_live_source"
 KEY_ENABLED_SENSORS = "enabled_sensors"
 KEY_NO_SPOILER_MANAGER = "no_spoiler_manager"
-
-# ── TTL hints (used as update_interval seeds) ────────────────────────────────
-TTL_SEASON = 24 * 3600
-TTL_STANDINGS = 24 * 3600
-TTL_LAST_RACE = 24 * 3600
 
 # ── All supported sensor keys ────────────────────────────────────────────────
 SUPPORTED_SENSOR_KEYS: frozenset[str] = frozenset(

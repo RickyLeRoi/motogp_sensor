@@ -4,18 +4,25 @@ import asyncio
 import logging
 from contextlib import suppress
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    TimestampDataUpdateCoordinator,
+    UpdateFailed,
+)
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_LIVE_SOURCE,
-    CONF_SENSOR_NAME,
+    DAILY_POLLING_HOURS,
+    DAILY_RETRY_SEC,
     DOMAIN,
     KEY_ACTIVE_LIVE_SOURCE,
     KEY_CONSTRUCTOR_STANDINGS_COORDINATOR,
@@ -27,6 +34,7 @@ from .const import (
     KEY_SEASON_COORDINATOR,
     KEY_STANDINGS_COORDINATOR,
     KEY_WEATHER_COORDINATOR,
+    LIVE_MAX_FAST_RETRIES,
     LIVE_POLLING_ACTIVE_SEC,
     LIVE_POLLING_IDLE_SEC,
     LIVE_SOURCE_OFFICIAL,
@@ -42,7 +50,6 @@ from .const import (
     PULSELIVE_SESSION_CLASSIFICATION_URL,
     PULSELIVE_SESSIONS_URL,
     PULSELIVE_STANDINGS_URL,
-    PULSELIVE_TEAM_STANDINGS_URL,
     REQUEST_TIMEOUT,
     SESSION_STATUS_MAP,
     SUPPORTED_SENSOR_KEYS,
@@ -52,10 +59,20 @@ from .entity import (
     register_entry_name_settings,
     unregister_entry_name_settings,
 )
-from .helpers import circuit_coords
+from .helpers import (
+    circuit_coords,
+    event_id,
+    event_round,
+    find_current_season,
+    find_last_completed_event,
+    find_next_event,
+    race_events,
+)
 from .no_spoiler import NoSpoilerModeManager
 
 _LOGGER = logging.getLogger(__name__)
+
+_DataT = TypeVar("_DataT")
 
 # Sensor keys that require each coordinator
 _SEASON_SENSORS = frozenset(
@@ -65,6 +82,7 @@ _SEASON_SENSORS = frozenset(
         "race_week",         # sensor (old)
         "race_week_binary",  # binary_sensor
         "rider_standings",
+        "constructor_standings",
         "last_race_results",
         "calendar",
         "track_weather",            # depends on season events for circuit lookup
@@ -86,6 +104,7 @@ _LIVE_SENSORS = frozenset(
         "session_time_remaining",
         "live_timing_source",
         "official_live_diagnostic",
+        "live_timing_online",       # binary_sensor
         "pit_stops",
     }
 )
@@ -130,69 +149,42 @@ async def _fetch_json(
             return await resp.json(content_type=None)
 
 
-def _find_current_season(seasons: list[dict]) -> dict | None:
-    """Return the current season dict from a list of seasons."""
-    if not seasons:
-        return None
-    current = next((s for s in seasons if s.get("current") is True), None)
-    if current:
-        return current
-    # Fallback: season with highest year
-    with suppress(Exception):
-        return max(seasons, key=lambda s: int(s.get("year", 0) or 0))
-    return seasons[-1]
+def _season_year(season: dict | None) -> int | None:
+    with suppress(TypeError, ValueError):
+        return int((season or {}).get("year") or 0) or None
+    return None
 
 
-def _find_last_completed_event(events: list[dict]) -> dict | None:
-    """Return the most recent event that has finished."""
-    if not events:
-        return None
-    today = date.today()
-    completed: list[dict] = []
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        status = str(ev.get("status") or "").strip()
-        date_end_str = str(ev.get("date_end") or ev.get("dateEnd") or "").strip()
-        if status.lower() in ("finished", "completed", "done"):
-            completed.append(ev)
-        elif date_end_str:
-            with suppress(Exception):
-                end = date.fromisoformat(date_end_str[:10])
-                if end < today:
-                    completed.append(ev)
-    if not completed:
-        # If nothing is marked completed and nothing is past, return last event
-        return events[-1] if events else None
-    # Return the most recently ended one
-    def _sort_key(ev: dict) -> str:
-        return str(
-            ev.get("date_end") or ev.get("dateEnd") or ev.get("date_start") or ""
-        )
-
-    return max(completed, key=_sort_key)
+def _results_season(season_coordinator: DataUpdateCoordinator) -> dict[str, Any]:
+    """The season results are read from, with the category to ask for."""
+    data = season_coordinator.data
+    if not data:
+        raise UpdateFailed("Season data not yet available")
+    return {**data["results"], "category_uuid": data["category_uuid"]}
 
 
-def _find_next_event(events: list[dict]) -> dict | None:
-    """Return the next upcoming event (first with date_start >= today)."""
-    if not events:
-        return None
-    today = date.today()
-    upcoming: list[tuple[date, dict]] = []
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        date_start_str = str(
-            ev.get("date_start") or ev.get("dateStart") or ""
-        ).strip()
-        with suppress(Exception):
-            start = date.fromisoformat(date_start_str[:10])
-            if start >= today:
-                upcoming.append((start, ev))
-    if upcoming:
-        return min(upcoming, key=lambda x: x[0])[1]
-    # All events in the past — return last one
-    return events[-1] if events else None
+async def _fetch_standings(
+    session: aiohttp.ClientSession, results: dict[str, Any], kind: str
+) -> list[dict]:
+    """Standings of one kind: "rider", "team" or "constructor"."""
+    url = PULSELIVE_STANDINGS_URL.format(
+        season_uuid=results["season_uuid"], category_uuid=results["category_uuid"], kind=kind
+    )
+    data = await _fetch_json(session, url)
+    entries = ((data or {}).get("classification") or {}).get(kind)
+    if not isinstance(entries, list):
+        raise UpdateFailed(f"Unexpected {kind} standings format")
+    return entries
+
+
+def _format_gap(gap: Any) -> str:
+    """Gap to the winner: seconds, or whole laps for who was lapped or retired."""
+    if not isinstance(gap, dict):
+        return str(gap or "")
+    laps = str(gap.get("lap") or "0")
+    if laps != "0":
+        return f"{laps} lap{'' if laps == '1' else 's'}"
+    return str(gap.get("first") or "")
 
 
 def _normalize_pulselive_live(raw: Any) -> dict[str, Any] | None:
@@ -325,7 +317,39 @@ def _normalize_pulselive_live(raw: Any) -> dict[str, Any] | None:
 # ── Coordinators ──────────────────────────────────────────────────────────────
 
 
-class MotoGPSeasonCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+class MotoGPDailyCoordinator(DataUpdateCoordinator[_DataT]):
+    """Data read once a day, or again after a few minutes when a read fails."""
+
+    def __init__(self, hass: HomeAssistant, session: aiohttp.ClientSession, name: str) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=name,
+            update_interval=timedelta(hours=DAILY_POLLING_HOURS),
+        )
+        self._session = session
+
+    async def _async_update_data(self) -> _DataT:
+        # 20270101 ++ RG #daily_retry
+        self.update_interval = timedelta(seconds=DAILY_RETRY_SEC)
+        try:
+            data = await self._async_read()
+        except UpdateFailed:
+            raise
+        except asyncio.TimeoutError as err:
+            raise UpdateFailed(f"{self.name}: timeout") from err
+        except aiohttp.ClientError as err:
+            raise UpdateFailed(f"{self.name}: HTTP error: {err}") from err
+        except Exception as err:
+            raise UpdateFailed(f"{self.name}: unexpected error: {err}") from err
+        self.update_interval = timedelta(hours=DAILY_POLLING_HOURS)
+        return data
+
+    async def _async_read(self) -> _DataT:
+        raise NotImplementedError
+
+
+class MotoGPSeasonCoordinator(MotoGPDailyCoordinator[dict[str, Any]]):
     """
     Fetch the current MotoGP season, category UUID, and event calendar.
 
@@ -334,78 +358,69 @@ class MotoGPSeasonCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "season_uuid": str,
             "season_year": int,
             "category_uuid": str,
-            "events": list[dict],
+            "events": list[dict],             # Grands Prix only, no test days
+            "next_event_id": str,
+            "next_event_sessions": list[dict],
+            "results": {"season_uuid", "season_year", "events"},
         }
+
+    "results" is the season standings and last race are read from: the current
+    one, or the previous one until the first race of the new year is over.
     """
 
     def __init__(self, hass: HomeAssistant, session: aiohttp.ClientSession) -> None:
-        super().__init__(
-            hass,
-            _LOGGER,
-            name="MotoGP Season Coordinator",
-            update_interval=timedelta(hours=24),
-        )
-        self._session = session
+        super().__init__(hass, session, "MotoGP Season Coordinator")
 
-    async def _async_update_data(self) -> dict[str, Any]:
-        try:
-            season_uuid, season_year = await self._fetch_current_season()
-            if not season_uuid:
-                raise UpdateFailed("Could not determine current MotoGP season UUID")
+    async def _async_read(self) -> dict[str, Any]:
+        seasons = await self._fetch_seasons()
+        season = find_current_season(seasons)
+        season_uuid = event_id(season)
+        if not season_uuid:
+            raise UpdateFailed("Could not determine current MotoGP season UUID")
+        season_year = _season_year(season)
 
-            category_uuid = await self._fetch_motogp_category_uuid(season_uuid)
-            if not category_uuid:
-                raise UpdateFailed(
-                    f"Could not find MotoGP category for season {season_uuid}"
+        category_uuid = await self._fetch_motogp_category_uuid(season_uuid)
+        if not category_uuid:
+            raise UpdateFailed(f"Could not find MotoGP category for season {season_uuid}")
+
+        events = await self._fetch_events(season_uuid)
+        results = {"season_uuid": season_uuid, "season_year": season_year, "events": events}
+        # 20270101 ++ RG #winter_results
+        if find_last_completed_event(events) is None:
+            previous = next(
+                (s for s in seasons if _season_year(s) == (season_year or 0) - 1), None
+            )
+            if previous is not None:
+                results = {
+                    "season_uuid": event_id(previous),
+                    "season_year": _season_year(previous),
+                    "events": await self._fetch_events(event_id(previous)),
+                }
+
+        # Sessions of the next event (for schedule attributes)
+        next_event_id = event_id(find_next_event(events))
+        next_event_sessions: list[dict] = []
+        if next_event_id:
+            with suppress(Exception):
+                next_event_sessions = await self._fetch_event_sessions(
+                    next_event_id, category_uuid
                 )
 
-            events = await self._fetch_events(season_uuid)
+        return {
+            "season_uuid": season_uuid,
+            "season_year": season_year,
+            "category_uuid": category_uuid,
+            "events": events,
+            "next_event_id": next_event_id,
+            "next_event_sessions": next_event_sessions,
+            "results": results,
+        }
 
-            # Fetch sessions for the next scheduled event (for schedule attributes)
-            next_event_sessions: list[dict] = []
-            with suppress(Exception):
-                next_ev = _find_next_event(events)
-                if next_ev:
-                    ev_uuid = str(next_ev.get("id") or next_ev.get("uuid") or "").strip()
-                    if ev_uuid and category_uuid:
-                        next_event_sessions = await self._fetch_event_sessions(
-                            ev_uuid, category_uuid
-                        )
-
-            return {
-                "season_uuid": season_uuid,
-                "season_year": season_year,
-                "category_uuid": category_uuid,
-                "events": events,
-                "next_event_sessions": next_event_sessions,
-            }
-        except UpdateFailed:
-            raise
-        except asyncio.TimeoutError as err:
-            raise UpdateFailed("Timeout fetching MotoGP season data") from err
-        except aiohttp.ClientError as err:
-            raise UpdateFailed(f"HTTP error fetching MotoGP season data: {err}") from err
-        except Exception as err:
-            raise UpdateFailed(f"Unexpected error fetching season data: {err}") from err
-
-    async def _fetch_current_season(self) -> tuple[str | None, int | None]:
+    async def _fetch_seasons(self) -> list[dict]:
         data = await _fetch_json(self._session, PULSELIVE_SEASONS_URL)
-        seasons: list[dict] = []
-        if isinstance(data, list):
-            seasons = data
-        elif isinstance(data, dict):
-            seasons = data.get("seasons") or data.get("items") or []
-
-        season = _find_current_season(seasons)
-        if not season:
-            return None, None
-
-        uuid = str(season.get("id") or season.get("uuid") or "").strip() or None
-        year_raw = season.get("year")
-        year: int | None = None
-        with suppress(Exception):
-            year = int(year_raw) if year_raw is not None else None
-        return uuid, year
+        if isinstance(data, dict):
+            data = data.get("seasons") or data.get("items")
+        return [s for s in data or [] if isinstance(s, dict)]
 
     async def _fetch_motogp_category_uuid(self, season_uuid: str) -> str | None:
         url = f"{PULSELIVE_CATEGORIES_URL}?seasonUuid={season_uuid}"
@@ -435,7 +450,7 @@ class MotoGPSeasonCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             events = data
         elif isinstance(data, dict):
             events = data.get("events") or data.get("items") or []
-        return [e for e in events if isinstance(e, dict)]
+        return race_events(events)
 
     async def _fetch_event_sessions(
         self, event_uuid: str, category_uuid: str
@@ -457,7 +472,7 @@ class MotoGPSeasonCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return [s for s in sessions if isinstance(s, dict)]
 
 
-class MotoGPStandingsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+class MotoGPStandingsCoordinator(MotoGPDailyCoordinator[dict[str, Any]]):
     """
     Fetch the current MotoGP rider standings.
 
@@ -493,52 +508,15 @@ class MotoGPStandingsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         session: aiohttp.ClientSession,
         season_coordinator: MotoGPSeasonCoordinator,
     ) -> None:
-        super().__init__(
-            hass,
-            _LOGGER,
-            name="MotoGP Standings Coordinator",
-            update_interval=timedelta(hours=24),
-        )
-        self._session = session
+        super().__init__(hass, session, "MotoGP Standings Coordinator")
         self._season_coord = season_coordinator
 
-    async def _async_update_data(self) -> dict[str, Any]:
-        season_data = self._season_coord.data
-        if not season_data:
-            raise UpdateFailed("Season data not yet available")
-        season_uuid = season_data.get("season_uuid") or ""
-        category_uuid = season_data.get("category_uuid") or ""
-        if not season_uuid or not category_uuid:
-            raise UpdateFailed("Missing season or category UUID for standings")
-
-        # Derive season year and last completed round number
-        season_year: int | None = season_data.get("season_year")
-        events: list[dict] = season_data.get("events") or []
-        round_number: int | None = None
-        last_ev = _find_last_completed_event(events)
-        if last_ev:
-            legacy_id = last_ev.get("legacy_id")
-            if isinstance(legacy_id, list):
-                for entry in legacy_id:
-                    if isinstance(entry, dict) and entry.get("categoryId") == 1:
-                        with suppress(Exception):
-                            round_number = int(entry["eventId"])
-                        break
-            if round_number is None:
-                with suppress(Exception):
-                    round_number = events.index(last_ev) + 1
-
-        url = PULSELIVE_STANDINGS_URL.format(
-            season_uuid=season_uuid, category_uuid=category_uuid
-        )
-        try:
-            data = await _fetch_json(self._session, url)
-        except asyncio.TimeoutError as err:
-            raise UpdateFailed("Timeout fetching standings") from err
-        except aiohttp.ClientError as err:
-            raise UpdateFailed(f"HTTP error fetching standings: {err}") from err
-
-        return self._normalize_standings(data, season_year, round_number)
+    async def _async_read(self) -> dict[str, Any]:
+        results = _results_season(self._season_coord)
+        last_event = find_last_completed_event(results["events"])
+        round_number = event_round(last_event, results["events"]) if last_event else None
+        data = await _fetch_standings(self._session, results, "rider")
+        return self._normalize_standings(data, results["season_year"], round_number)
 
     @staticmethod
     def _normalize_standings(
@@ -579,7 +557,8 @@ class MotoGPStandingsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             with suppress(Exception):
                 points_str = str(int(float(points_raw)))
             wins_raw = (
-                item.get("wins")
+                item.get("race_wins")
+                or item.get("wins")
                 or item.get("number_of_wins")
                 or item.get("total_wins")
                 or item.get("victories")
@@ -700,15 +679,15 @@ class MotoGPStandingsCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
 
 
-class MotoGPConstructorStandingsCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
+class MotoGPConstructorStandingsCoordinator(MotoGPDailyCoordinator[dict[str, Any]]):
     """
-    Fetch the current MotoGP constructor/team championship standings.
+    Fetch the current MotoGP team and constructor championship standings.
 
     Exposes:
-        data = list of {
+        data = {"teams": [...], "constructors": [...]}, each a list of {
             "position": int,
-            "team_name": str,
-            "bike": str,
+            "team_name": str | None,
+            "bike": str | None,
             "points": float,
         }
     """
@@ -717,37 +696,19 @@ class MotoGPConstructorStandingsCoordinator(DataUpdateCoordinator[list[dict[str,
         self,
         hass: HomeAssistant,
         session: aiohttp.ClientSession,
-        season_coordinator: "MotoGPSeasonCoordinator",
+        season_coordinator: MotoGPSeasonCoordinator,
     ) -> None:
-        super().__init__(
-            hass,
-            _LOGGER,
-            name="MotoGP Constructor Standings Coordinator",
-            update_interval=timedelta(hours=24),
-        )
-        self._session = session
+        super().__init__(hass, session, "MotoGP Constructor Standings Coordinator")
         self._season_coord = season_coordinator
 
-    async def _async_update_data(self) -> list[dict[str, Any]]:
-        season_data = self._season_coord.data
-        if not season_data:
-            raise UpdateFailed("Season data not yet available")
-        season_uuid = season_data.get("season_uuid") or ""
-        category_uuid = season_data.get("category_uuid") or ""
-        if not season_uuid or not category_uuid:
-            raise UpdateFailed("Missing season or category UUID for constructor standings")
-
-        url = PULSELIVE_TEAM_STANDINGS_URL.format(
-            season_uuid=season_uuid, category_uuid=category_uuid
-        )
-        try:
-            data = await _fetch_json(self._session, url)
-        except asyncio.TimeoutError as err:
-            raise UpdateFailed("Timeout fetching constructor standings") from err
-        except aiohttp.ClientError as err:
-            raise UpdateFailed(f"HTTP error fetching constructor standings: {err}") from err
-
-        return self._normalize_constructor_standings(data)
+    async def _async_read(self) -> dict[str, Any]:
+        results = _results_season(self._season_coord)
+        return {
+            key: self._normalize_constructor_standings(
+                await _fetch_standings(self._session, results, kind)
+            )
+            for key, kind in (("teams", "team"), ("constructors", "constructor"))
+        }
 
     @staticmethod
     def _normalize_constructor_standings(raw: Any) -> list[dict[str, Any]]:
@@ -773,7 +734,8 @@ class MotoGPConstructorStandingsCoordinator(DataUpdateCoordinator[list[dict[str,
         for item in entries:
             if not isinstance(item, dict):
                 continue
-            team = item.get("team") or item.get("constructor") or {}
+            team = item.get("team") or {}
+            maker = item.get("constructor")
             position_raw = item.get("position") or item.get("pos")
             points_raw = item.get("points") or item.get("total_points") or 0
             position: int | None = None
@@ -786,7 +748,7 @@ class MotoGPConstructorStandingsCoordinator(DataUpdateCoordinator[list[dict[str,
             team_name = (
                 team.get("name") if isinstance(team, dict) else str(team)
             ) or item.get("team_name") or item.get("name") or None
-            bike = (
+            bike = (maker.get("name") if isinstance(maker, dict) else None) or (
                 team.get("constructor", {}).get("name")
                 if isinstance(team, dict) and isinstance(team.get("constructor"), dict)
                 else None
@@ -803,7 +765,7 @@ class MotoGPConstructorStandingsCoordinator(DataUpdateCoordinator[list[dict[str,
         return result
 
 
-class MotoGPLastRaceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+class MotoGPLastRaceCoordinator(MotoGPDailyCoordinator[dict[str, Any]]):
     """
     Fetch the classification of the most recently completed MotoGP race.
 
@@ -826,27 +788,17 @@ class MotoGPLastRaceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         session: aiohttp.ClientSession,
         season_coordinator: MotoGPSeasonCoordinator,
     ) -> None:
-        super().__init__(
-            hass,
-            _LOGGER,
-            name="MotoGP Last Race Coordinator",
-            update_interval=timedelta(hours=24),
-        )
-        self._session = session
+        super().__init__(hass, session, "MotoGP Last Race Coordinator")
         self._season_coord = season_coordinator
 
-    async def _async_update_data(self) -> dict[str, Any]:
-        season_data = self._season_coord.data
-        if not season_data:
-            raise UpdateFailed("Season data not yet available")
-        category_uuid = season_data.get("category_uuid") or ""
-        events: list[dict] = season_data.get("events") or []
-
-        last_event = _find_last_completed_event(events)
+    async def _async_read(self) -> dict[str, Any]:
+        results = _results_season(self._season_coord)
+        category_uuid = results["category_uuid"]
+        last_event = find_last_completed_event(results["events"])
         if not last_event:
-            raise UpdateFailed("No completed events found for current season")
+            raise UpdateFailed("No completed events found")
 
-        event_uuid = str(last_event.get("id") or last_event.get("uuid") or "").strip()
+        event_uuid = event_id(last_event)
         event_name = str(last_event.get("name") or last_event.get("shortName") or "")
         circuit_obj = last_event.get("circuit") or {}
         circuit_name = (
@@ -961,69 +913,85 @@ class MotoGPLastRaceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         else str(constructor)
                     ) or item.get("bike") or None,
                     "time": str(item.get("time") or item.get("total_time") or ""),
-                    "gap": str(item.get("gap") or item.get("gap_from_first") or ""),
+                    "gap": _format_gap(item.get("gap") or item.get("gap_from_first")),
                 }
             )
         return result
 
 
-class MotoGPPulseliveLiveCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
+class MotoGPLiveCoordinator(TimestampDataUpdateCoordinator[dict[str, Any] | None]):
     """
-    Poll the Pulselive livetiming-lite endpoint.
+    Poll one live timing endpoint.
 
     Adapts polling interval based on session status:
     - "I" (In Progress) → every 10 s
     - otherwise          → every 5 min
+    A read that fails during a session keeps the session pace for a while.
 
     Exposes: normalised F1-compatible model (see _normalize_pulselive_live)
     or None when no active session.
     """
 
+    url: str
+    label: str
+    no_session_statuses: frozenset[int] = frozenset({204})
+
     def __init__(self, hass: HomeAssistant, session: aiohttp.ClientSession) -> None:
         super().__init__(
             hass,
             _LOGGER,
-            name="MotoGP Pulselive Live Coordinator",
+            name=f"MotoGP {self.label} Live Coordinator",
             update_interval=timedelta(seconds=LIVE_POLLING_IDLE_SEC),
         )
         self._session = session
+        self._fast_retries = 0
 
     async def _async_update_data(self) -> dict[str, Any] | None:
         try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with self._session.get(PULSELIVE_LIVE_TIMING_URL) as resp:
-                    if resp.status == 204:
-                        # No active session — normal outside race weekends
-                        self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-                        return None
-                    resp.raise_for_status()
-                    raw = await resp.json(content_type=None)
+            raw = await self._async_read()
         # 20261221 ** RG #live_errors_reported_as_success
-        except asyncio.TimeoutError as err:
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            raise UpdateFailed("Pulselive live timing request timed out") from err
-        except aiohttp.ClientError as err:
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            raise UpdateFailed(f"Pulselive live timing HTTP error: {err}") from err
         except Exception as err:
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            raise UpdateFailed(f"Pulselive live timing unexpected error: {err}") from err
+            # 20270101 ** RG #live_retry
+            self._fast_retries -= 1
+            self._set_pace(self._fast_retries > 0)
+            reason = "timed out" if isinstance(err, asyncio.TimeoutError) else f"failed: {err}"
+            raise UpdateFailed(f"{self.label} live timing request {reason}") from err
 
-        data = _normalize_pulselive_live(raw)
-        if data is None:
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            return None
-
-        status_id = (data.get("session_info") or {}).get("status_id") or ""
-        if status_id == "I":
-            self.update_interval = timedelta(seconds=LIVE_POLLING_ACTIVE_SEC)
-        else:
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-
+        data = None if raw is None else self._normalize(raw)
+        running = ((data or {}).get("session_info") or {}).get("status_id") == "I"
+        self._fast_retries = LIVE_MAX_FAST_RETRIES if running else 0
+        self._set_pace(running)
         return data
 
+    def _set_pace(self, fast: bool) -> None:
+        self.update_interval = timedelta(
+            seconds=LIVE_POLLING_ACTIVE_SEC if fast else LIVE_POLLING_IDLE_SEC
+        )
 
-class MotoGPOfficialLiveCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
+    async def _async_read(self) -> Any:
+        """The decoded body, or None when the source has no session to report."""
+        async with asyncio.timeout(REQUEST_TIMEOUT):
+            async with self._session.get(self.url) as resp:
+                if resp.status in self.no_session_statuses:
+                    return None
+                resp.raise_for_status()
+                return await resp.json(content_type=None)
+
+    def _normalize(self, raw: Any) -> dict[str, Any] | None:
+        raise NotImplementedError
+
+
+class MotoGPPulseliveLiveCoordinator(MotoGPLiveCoordinator):
+    """Poll the Pulselive livetiming-lite endpoint."""
+
+    url = PULSELIVE_LIVE_TIMING_URL
+    label = "Pulselive"
+
+    def _normalize(self, raw: Any) -> dict[str, Any] | None:
+        return _normalize_pulselive_live(raw)
+
+
+class MotoGPOfficialLiveCoordinator(MotoGPLiveCoordinator):
     """
     Poll the official motogp.com live timing endpoint (experimental).
 
@@ -1038,57 +1006,18 @@ class MotoGPOfficialLiveCoordinator(DataUpdateCoordinator[dict[str, Any] | None]
         - None                                        — on HTTP error / no data
     """
 
-    def __init__(self, hass: HomeAssistant, session: aiohttp.ClientSession) -> None:
-        super().__init__(
-            hass,
-            _LOGGER,
-            name="MotoGP Official Live Coordinator",
-            update_interval=timedelta(seconds=LIVE_POLLING_IDLE_SEC),
-        )
-        self._session = session
+    url = OFFICIAL_LIVE_TIMING_URL
+    label = "Official"
+    no_session_statuses = frozenset({204, 404})
 
-    async def _async_update_data(self) -> dict[str, Any] | None:
-        try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with self._session.get(OFFICIAL_LIVE_TIMING_URL) as resp:
-                    if resp.status in (204, 404):
-                        self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-                        return None
-                    resp.raise_for_status()
-                    raw = await resp.json(content_type=None)
-        # 20261221 ** RG #live_errors_reported_as_success
-        except asyncio.TimeoutError as err:
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            raise UpdateFailed("Official live timing request timed out") from err
-        except aiohttp.ClientError as err:
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            raise UpdateFailed(f"Official live timing HTTP error: {err}") from err
-        except Exception as err:
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            raise UpdateFailed(f"Official live timing unexpected error: {err}") from err
-
-        if not isinstance(raw, dict):
-            self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-            return {"schema_known": False, "raw": raw, "source": LIVE_SOURCE_OFFICIAL}
-
-        # Schema detection: Pulselive compatible?
-        if "head" in raw and "rider" in raw:
+    def _normalize(self, raw: Any) -> dict[str, Any] | None:
+        if isinstance(raw, dict) and "head" in raw and "rider" in raw:
             data = _normalize_pulselive_live(raw)
             if data is not None:
-                data["source"] = LIVE_SOURCE_OFFICIAL
-                status_id = (data.get("session_info") or {}).get("status_id") or ""
-                if status_id == "I":
-                    self.update_interval = timedelta(seconds=LIVE_POLLING_ACTIVE_SEC)
-                else:
-                    self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
-                return data
+                return {**data, "source": LIVE_SOURCE_OFFICIAL}
 
         # Unknown schema — store raw for diagnostic purposes
-        _LOGGER.debug(
-            "Official live timing returned unexpected schema (keys: %s)",
-            list(raw.keys())[:10],
-        )
-        self.update_interval = timedelta(seconds=LIVE_POLLING_IDLE_SEC)
+        _LOGGER.debug("Official live timing returned an unexpected schema")
         return {"schema_known": False, "raw": raw, "source": LIVE_SOURCE_OFFICIAL}
 
 
@@ -1164,7 +1093,7 @@ class MotoGPWeatherCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         race_date: date | None = None
         with suppress(Exception):
             race_date = date.fromisoformat(race_date_str)
-            days_ahead = (race_date - date.today()).days
+            days_ahead = (race_date - dt_util.now().date()).days
             if days_ahead >= 0:
                 forecast_days = min(16, days_ahead + 1)
 
@@ -1234,7 +1163,7 @@ class MotoGPWeatherCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
         """Return current (ongoing) event or the next upcoming one."""
         if not events:
             return None
-        today = date.today()
+        today = dt_util.now().date()
         # 1. Ongoing event: date_start <= today <= date_end
         for ev in events:
             if not isinstance(ev, dict):
@@ -1245,7 +1174,7 @@ class MotoGPWeatherCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
                 if start <= today <= end:
                     return ev
         # 2. Next upcoming event
-        return _find_next_event(events)
+        return find_next_event(events)
 
 
 # ── HA lifecycle ──────────────────────────────────────────────────────────────
@@ -1341,6 +1270,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await weather_coordinator.async_refresh()
 
     active_source = entry.data.get(CONF_LIVE_SOURCE, LIVE_SOURCE_PULSELIVE)
+
+    # 20270101 ++ RG #stale_dates race week and next race follow the clock, not the daily read
+    if season_coordinator is not None:
+
+        async def _hourly(_now: datetime) -> None:
+            data = season_coordinator.data or {}
+            if event_id(find_next_event(data.get("events") or [])) == data.get("next_event_id"):
+                season_coordinator.async_update_listeners()
+                return
+            for coordinator in (
+                season_coordinator,
+                standings_coordinator,
+                constructor_standings_coordinator,
+                last_race_coordinator,
+            ):
+                if coordinator is not None:
+                    await coordinator.async_refresh()
+
+        entry.async_on_unload(async_track_time_change(hass, _hourly, minute=0, second=5))
 
     hass.data[DOMAIN][entry.entry_id] = {
         KEY_SEASON_COORDINATOR: season_coordinator,

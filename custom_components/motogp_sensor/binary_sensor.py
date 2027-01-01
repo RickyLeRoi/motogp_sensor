@@ -10,7 +10,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -26,6 +26,7 @@ from .entity import (
     MotoGPAuxEntity,
     MotoGPBaseEntity,
     default_object_id,
+    live_coordinator_keys,
     set_suggested_object_id,
 )
 from .helpers import find_current_event
@@ -121,11 +122,25 @@ class MotoGPLiveTimingOnlineBinarySensor(MotoGPAuxEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         reg = self.hass.data.get(DOMAIN, {}).get(self._entry_id, {})
-        pl = reg.get(KEY_PULSELIVE_LIVE_COORDINATOR)
-        off = reg.get(KEY_OFFICIAL_LIVE_COORDINATOR)
-        pl_ok = pl is not None and pl.last_update_success and pl.data is not None
-        off_ok = off is not None and off.last_update_success and off.data is not None
-        return pl_ok or off_ok
+        # 20270101 ** RG #live_online no session is not an outage, except for the official
+        # source, where it cannot be told from a page that is gone (404).
+        for key in live_coordinator_keys(reg):
+            coord = reg.get(key)
+            if coord is not None and coord.last_update_success:
+                if key == KEY_PULSELIVE_LIVE_COORDINATOR or coord.data is not None:
+                    return True
+        return False
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        reg = self.hass.data.get(DOMAIN, {}).get(self._entry_id, {})
+        for key in (KEY_PULSELIVE_LIVE_COORDINATOR, KEY_OFFICIAL_LIVE_COORDINATOR):
+            if (coord := reg.get(key)) is not None:
+                self.async_on_remove(coord.async_add_listener(self._handle_update))
+
+    @callback
+    def _handle_update(self) -> None:
+        self.async_write_ha_state()
 
     @property
     def available(self) -> bool:

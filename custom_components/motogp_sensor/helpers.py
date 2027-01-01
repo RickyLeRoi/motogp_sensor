@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+
+from homeassistant.util import dt as dt_util
 
 
 # ── Event helpers ─────────────────────────────────────────────────────────────
@@ -21,50 +22,69 @@ def find_current_season(seasons: list[dict]) -> dict | None:
     return seasons[-1]
 
 
+# 20270101 ++ RG #test_events
+def race_events(events: list) -> list[dict]:
+    """The Grands Prix only: the API lists test days among the events."""
+    return [ev for ev in events if isinstance(ev, dict) and not ev.get("test")]
+
+
+def _event_day(event: dict, *keys: str) -> date | None:
+    for key in keys:
+        with suppress(ValueError):
+            return date.fromisoformat(str(event.get(key) or "")[:10])
+    return None
+
+
+_FINISHED_STATUSES = frozenset({"finished", "completed", "done"})
+_CANCELLED_STATUSES = frozenset({"cancelled", "canceled"})
+
+
+def _event_status(event: dict) -> str:
+    return str(event.get("status") or "").strip().lower()
+
+
 def find_last_completed_event(events: list[dict]) -> dict | None:
-    """Return the most recently completed event."""
-    if not events:
-        return None
-    today = date.today()
-    completed: list[dict] = []
+    """Return the most recently completed event, or None before the first one."""
+    today = dt_util.now().date()
+    completed: list[tuple[date, dict]] = []
     for ev in events:
-        if not isinstance(ev, dict):
+        end = _event_day(ev, "date_end", "dateEnd", "date_start", "dateStart")
+        if end is None or _event_status(ev) in _CANCELLED_STATUSES:
             continue
-        status = str(ev.get("status") or "").strip().lower()
-        date_end_str = str(ev.get("date_end") or ev.get("dateEnd") or "").strip()
-        if status in ("finished", "completed", "done"):
-            completed.append(ev)
-        elif date_end_str:
-            with suppress(Exception):
-                end = date.fromisoformat(date_end_str[:10])
-                if end < today:
-                    completed.append(ev)
-    if not completed:
-        return events[-1] if events else None
-
-    def _sort_key(ev: dict) -> str:
-        return str(ev.get("date_end") or ev.get("dateEnd") or ev.get("date_start") or "")
-
-    return max(completed, key=_sort_key)
+        if end < today or _event_status(ev) in _FINISHED_STATUSES:
+            completed.append((end, ev))
+    return max(completed, key=lambda x: x[0])[1] if completed else None
 
 
+# 20270101 ** RG #next_race_weekend the race of this weekend is the next one until it is over
 def find_next_event(events: list[dict]) -> dict | None:
-    """Return the next upcoming event (first with date_start >= today)."""
-    if not events:
-        return None
-    today = date.today()
+    """Return the first event that is not over yet, or None after the last one."""
+    today = dt_util.now().date()
     upcoming: list[tuple[date, dict]] = []
     for ev in events:
-        if not isinstance(ev, dict):
+        end = _event_day(ev, "date_end", "dateEnd", "date_start", "dateStart")
+        if end is None or end < today:
             continue
-        date_start_str = str(ev.get("date_start") or ev.get("dateStart") or "").strip()
-        with suppress(Exception):
-            start = date.fromisoformat(date_start_str[:10])
-            if start >= today:
-                upcoming.append((start, ev))
-    if upcoming:
-        return min(upcoming, key=lambda x: x[0])[1]
-    return events[-1] if events else None
+        if _event_status(ev) in _FINISHED_STATUSES | _CANCELLED_STATUSES:
+            continue
+        upcoming.append((_event_day(ev, "date_start", "dateStart") or end, ev))
+    return min(upcoming, key=lambda x: x[0])[1] if upcoming else None
+
+
+def event_id(event: dict | None) -> str:
+    return str((event or {}).get("id") or (event or {}).get("uuid") or "").strip()
+
+
+def event_round(event: dict, events: list[dict]) -> int | None:
+    """Round number: the legacy id of the MotoGP class, else the place in the calendar."""
+    legacy_id = event.get("legacy_id")
+    for entry in legacy_id if isinstance(legacy_id, list) else []:
+        if isinstance(entry, dict) and entry.get("categoryId") == 1:
+            with suppress(KeyError, TypeError, ValueError):
+                return int(entry["eventId"])
+    with suppress(ValueError):
+        return events.index(event) + 1
+    return None
 
 
 def find_current_event(
@@ -78,7 +98,7 @@ def find_current_event(
     """
     if not events:
         return None
-    today = date.today()
+    today = dt_util.now().date()
     for ev in events:
         if not isinstance(ev, dict):
             continue
@@ -119,6 +139,9 @@ def circuit_name(event: dict) -> str | None:
 
 def event_country(event: dict) -> str | None:
     """Extract country name from an event dict."""
+    own = event.get("country")
+    if isinstance(own, dict) and (own.get("name") or own.get("iso")):
+        return own.get("name") or own.get("iso")
     circuit = event.get("circuit") or {}
     if isinstance(circuit, dict):
         country = circuit.get("country") or {}
@@ -128,14 +151,12 @@ def event_country(event: dict) -> str | None:
     return None
 
 
-def get_event_sessions(event: dict) -> list[dict]:
-    """Return the sessions list embedded in an event dict, if present."""
-    sessions = event.get("sessions") or event.get("sessions_list") or []
-    return [s for s in sessions if isinstance(s, dict)]
-
-
 # Session type → canonical key prefix used for schedule attributes
+# 20270101 ** RG #session_types the API sends the type ("FP") and the number (1) apart
 _SESSION_TYPE_MAP: dict[str, str] = {
+    "PR": "practice",
+    "SPR": "sprint",
+    "WUP": "warm_up",
     "FP1": "first_practice",
     "FP2": "second_practice",
     "FP3": "third_practice",
@@ -185,7 +206,10 @@ def extract_session_schedule(sessions: list[dict]) -> dict[str, str | None]:
         if not isinstance(s, dict):
             continue
         stype = str(s.get("type") or s.get("session_type") or "").strip().upper()
-        prefix = _SESSION_TYPE_MAP.get(stype)
+        number = s.get("number")
+        prefix = _SESSION_TYPE_MAP.get(f"{stype}{number}" if number else stype)
+        if prefix is None:
+            prefix = _SESSION_TYPE_MAP.get(stype)
         if not prefix or prefix in seen_prefixes:
             continue
         seen_prefixes.add(prefix)
@@ -200,7 +224,7 @@ def extract_session_schedule(sessions: list[dict]) -> dict[str, str | None]:
             result[f"{prefix}_start_utc"] = None
 
     # Ensure all expected keys are present even when sessions are absent
-    for prefix in ("first_practice", "second_practice", "third_practice", "qualifying", "race"):
+    for prefix in dict.fromkeys(_SESSION_TYPE_MAP.values()):
         result.setdefault(f"{prefix}_start_local", None)
         result.setdefault(f"{prefix}_start_utc", None)
 
@@ -254,26 +278,13 @@ def compute_fastest_lap(riders: dict) -> tuple[str | None, str | None]:
         if not lap_str or lap_str in ("-", "--", "n/a"):
             continue
         secs = parse_lap_time(lap_str)
-        if secs is None:
+        if not secs:  # 20270101 ** RG #zero_lap "0.000" means no lap yet
             continue
         if best_secs is None or secs < best_secs:
             best_secs = secs
             best_time = lap_str
             best_rn = rn
     return best_time, best_rn
-
-
-# ── Standings helpers ─────────────────────────────────────────────────────────
-
-
-def standings_leader(standings: list[dict]) -> dict | None:
-    """Return the standings entry with position == 1, or the first entry."""
-    if not standings:
-        return None
-    for entry in standings:
-        if isinstance(entry, dict) and entry.get("position") == 1:
-            return entry
-    return standings[0] if standings else None
 
 
 # ── Circuit coordinates (lat, lon) for Open-Meteo weather lookups ─────────────
