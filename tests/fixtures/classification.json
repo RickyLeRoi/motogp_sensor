@@ -1,0 +1,85 @@
+{
+ "classification": [
+  {
+   "position": 1,
+   "time": "40:46.900",
+   "gap": {
+    "first": "0.000",
+    "lap": "0"
+   },
+   "points": 25,
+   "status": "INSTND",
+   "total_laps": 27,
+   "rider": {
+    "id": "58448742-f520-466a-a1a1-bf3286cce9c3",
+    "full_name": "Raul Fernandez",
+    "number": 25,
+    "country": {
+     "iso": "ES",
+     "name": "Spain",
+     "region_iso": ""
+    }
+   },
+   "team": {
+    "name": "SuperFile Trackhouse MotoGP Team"
+   },
+   "constructor": {
+    "name": "Aprilia"
+   }
+  },
+  {
+   "position": 2,
+   "time": "40:49.100",
+   "gap": {
+    "first": "2.200",
+    "lap": "0"
+   },
+   "points": 20,
+   "status": "INSTND",
+   "total_laps": 27,
+   "rider": {
+    "id": "f55b433d-38b8-4d1d-bb3a-a709c82a0260",
+    "full_name": "Marc Marquez",
+    "number": 93,
+    "country": {
+     "iso": "ES",
+     "name": "Spain",
+     "region_iso": ""
+    }
+   },
+   "team": {
+    "name": "Ducati Lenovo Team"
+   },
+   "constructor": {
+    "name": "Ducati"
+   }
+  },
+  {
+   "position": null,
+   "time": "08:30.404",
+   "gap": {
+    "first": "0.000",
+    "lap": "22"
+   },
+   "points": 0,
+   "status": "OUTSTND",
+   "total_laps": 5,
+   "rider": {
+    "id": "173da4e6-99bd-4468-b277-cf47f1efd24b",
+    "full_name": "Iker Lecuona",
+    "number": 27,
+    "country": {
+     "iso": "ES",
+     "name": "Spain",
+     "region_iso": ""
+    }
+   },
+   "team": {
+    "name": "Ducati Lenovo Team"
+   },
+   "constructor": {
+    "name": "Ducati"
+   }
+  }
+ ]
+}

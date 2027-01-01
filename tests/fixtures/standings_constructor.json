@@ -1,0 +1,22 @@
+{
+ "classification": {
+  "constructor": [
+   {
+    "position": 1,
+    "points": 635,
+    "constructor": {
+     "id": "10d5e2bc-4b0b-4875-b936-3962fbb1b877",
+     "name": "Aprilia"
+    }
+   },
+   {
+    "position": 2,
+    "points": 614,
+    "constructor": {
+     "id": "b9d93efb-3cd0-4681-9de4-c412a866d568",
+     "name": "Ducati"
+    }
+   }
+  ]
+ }
+}

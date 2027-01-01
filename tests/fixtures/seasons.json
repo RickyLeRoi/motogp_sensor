@@ -1,0 +1,17 @@
+[
+ {
+  "id": "961b11ab-74b6-4eef-948f-e58568631d14",
+  "year": 2027,
+  "current": true
+ },
+ {
+  "id": "e88b4e43-2209-47aa-8e83-0e0b1cedde6e",
+  "year": 2026,
+  "current": false
+ },
+ {
+  "id": "ae6c6f0d-c652-44f8-94aa-420fc5b3dab4",
+  "year": 2025,
+  "current": false
+ }
+]

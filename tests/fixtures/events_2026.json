@@ -1,0 +1,186 @@
+[
+ {
+  "id": "f3fd8ba7-2966-46bd-8687-b92047f5e733",
+  "name": "GRAND PRIX OF THAILAND",
+  "short_name": "THA",
+  "date_start": "2026-02-27",
+  "date_end": "2026-03-01",
+  "test": false,
+  "status": "FINISHED",
+  "country": {
+   "iso": "TH",
+   "name": "Thailand",
+   "region_iso": ""
+  },
+  "circuit": {
+   "id": "a8bd93f8-8e7e-4669-ae1c-1f3f5156b4e7",
+   "name": "Chang International Circuit",
+   "legacy_id": 106,
+   "place": "Buriram",
+   "nation": "THA",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 1
+   },
+   {
+    "categoryId": 2,
+    "eventId": 1
+   },
+   {
+    "categoryId": 1,
+    "eventId": 1
+   }
+  ]
+ },
+ {
+  "id": "4b3882a8-24b2-4321-aa12-d1847c989438",
+  "name": "GRAND PRIX OF PORTUGAL",
+  "short_name": "POR",
+  "date_start": "2026-11-20",
+  "date_end": "2026-11-22",
+  "test": false,
+  "status": "FINISHED",
+  "country": {
+   "iso": "PT",
+   "name": "Portugal",
+   "region_iso": ""
+  },
+  "circuit": {
+   "id": "912a9d7f-2864-4311-bebb-19851e9c2620",
+   "name": "Autódromo Internacional do Algarve",
+   "legacy_id": 109,
+   "place": "Portimao",
+   "nation": "POR",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 21
+   },
+   {
+    "categoryId": 2,
+    "eventId": 21
+   },
+   {
+    "categoryId": 1,
+    "eventId": 21
+   }
+  ]
+ },
+ {
+  "id": "723031d1-27bd-4467-b59c-4cb8f7e081ab",
+  "name": "GRAND PRIX OF VALENCIA",
+  "short_name": "VAL",
+  "date_start": "2026-11-27",
+  "date_end": "2026-11-29",
+  "test": false,
+  "status": "FINISHED",
+  "country": {
+   "iso": "ES",
+   "name": "Spain",
+   "region_iso": "VC"
+  },
+  "circuit": {
+   "id": "664c40ff-8deb-4613-91cd-62c945f95e1e",
+   "name": "Circuit Ricardo Tormo",
+   "legacy_id": 77,
+   "place": "Cheste",
+   "nation": "SPA",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 22
+   },
+   {
+    "categoryId": 2,
+    "eventId": 22
+   },
+   {
+    "categoryId": 1,
+    "eventId": 22
+   }
+  ]
+ },
+ {
+  "id": "3e2bc6ab-e7d8-48a6-93d2-ce8356e55fdf",
+  "name": "BURIRAM TEST",
+  "short_name": "TH1",
+  "date_start": "2026-02-21",
+  "date_end": "2026-02-22",
+  "test": true,
+  "status": "FINISHED",
+  "country": {
+   "iso": "TH",
+   "name": "Thailand",
+   "region_iso": ""
+  },
+  "circuit": {
+   "id": "a8bd93f8-8e7e-4669-ae1c-1f3f5156b4e7",
+   "name": "Chang International Circuit",
+   "legacy_id": 106,
+   "place": "Buriram",
+   "nation": "THA",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 603
+   },
+   {
+    "categoryId": 3,
+    "eventId": 603
+   },
+   {
+    "categoryId": 3,
+    "eventId": 603
+   },
+   {
+    "categoryId": 3,
+    "eventId": 603
+   },
+   {
+    "categoryId": 3,
+    "eventId": 603
+   },
+   {
+    "categoryId": 3,
+    "eventId": 603
+   }
+  ]
+ },
+ {
+  "id": "b7551b27-a4de-4aec-8343-08902fb00c63",
+  "name": "BARCELONA TEST ",
+  "short_name": "CT1",
+  "date_start": "2026-05-18",
+  "date_end": "2026-05-18",
+  "test": true,
+  "status": "FINISHED",
+  "country": {
+   "iso": "ES",
+   "name": "Spain",
+   "region_iso": "CT"
+  },
+  "circuit": {
+   "id": "2218098d-ab2d-498b-a633-1a4a39119e9e",
+   "name": "Circuit de Barcelona-Catalunya",
+   "legacy_id": 13,
+   "place": "Barcelona",
+   "nation": "SPA",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 610
+   }
+  ]
+ }
+]

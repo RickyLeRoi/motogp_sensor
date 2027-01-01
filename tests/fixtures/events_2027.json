@@ -1,0 +1,142 @@
+[
+ {
+  "id": "07de47da-64d3-4db8-b89e-ef945c0dae4d",
+  "name": "VALENCIA TEST",
+  "short_name": "VC1",
+  "date_start": "2026-12-01",
+  "date_end": "2026-12-01",
+  "test": true,
+  "status": "FINISHED",
+  "country": {
+   "iso": "ES",
+   "name": "Spain",
+   "region_iso": "VC"
+  },
+  "circuit": {
+   "id": "664c40ff-8deb-4613-91cd-62c945f95e1e",
+   "name": "Circuit Ricardo Tormo",
+   "legacy_id": 77,
+   "place": "Cheste",
+   "nation": "SPA",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 600
+   }
+  ]
+ },
+ {
+  "id": "89f05940-52b9-49b8-827d-30f1bb2d4fc9",
+  "name": "SEPANG TEST",
+  "short_name": "MY3",
+  "date_start": "2027-01-31",
+  "date_end": "2027-02-01",
+  "test": true,
+  "status": "NOT-STARTED",
+  "country": {
+   "iso": "MY",
+   "name": "Malaysia",
+   "region_iso": ""
+  },
+  "circuit": {
+   "id": "f5a7f3f8-0097-4810-a2da-eee749aedc77",
+   "name": "Petronas Sepang International Circuit",
+   "legacy_id": 75,
+   "place": "Sepang",
+   "nation": "MAL",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 602
+   }
+  ]
+ },
+ {
+  "id": "18908c3a-29d3-4900-912c-f5621b08c647",
+  "name": "BURIRAM TEST",
+  "short_name": "TH2",
+  "date_start": "2027-02-06",
+  "date_end": "2027-02-07",
+  "test": true,
+  "status": "NOT-STARTED",
+  "country": {
+   "iso": "TH",
+   "name": "Thailand",
+   "region_iso": ""
+  },
+  "circuit": {
+   "id": "a8bd93f8-8e7e-4669-ae1c-1f3f5156b4e7",
+   "name": "Chang International Circuit",
+   "legacy_id": 106,
+   "place": "Buriram",
+   "nation": "THA",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 603
+   }
+  ]
+ },
+ {
+  "id": "1f0cf494-7a18-4e0e-9ef0-890125eb1441",
+  "name": "JEREZ MOTO3 TEST",
+  "short_name": "ES2",
+  "date_start": "2027-02-18",
+  "date_end": "2027-02-19",
+  "test": true,
+  "status": "NOT-STARTED",
+  "country": {
+   "iso": "ES",
+   "name": "Spain",
+   "region_iso": ""
+  },
+  "circuit": {
+   "id": "763812ea-9435-4c1c-b61b-a0c14ccdfbe4",
+   "name": "Circuito de Jerez - Ángel Nieto",
+   "legacy_id": 4,
+   "place": "Jerez de la Frontera",
+   "nation": "SPA",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 604
+   }
+  ]
+ },
+ {
+  "id": "d3377e25-c98a-4aca-b128-2f3842a7c3d7",
+  "name": "JEREZ MOTO2 TEST",
+  "short_name": "ES4",
+  "date_start": "2027-02-20",
+  "date_end": "2027-02-21",
+  "test": true,
+  "status": "NOT-STARTED",
+  "country": {
+   "iso": "ES",
+   "name": "Spain",
+   "region_iso": ""
+  },
+  "circuit": {
+   "id": "763812ea-9435-4c1c-b61b-a0c14ccdfbe4",
+   "name": "Circuito de Jerez - Ángel Nieto",
+   "legacy_id": 4,
+   "place": "Jerez de la Frontera",
+   "nation": "SPA",
+   "events_id": null
+  },
+  "legacy_id": [
+   {
+    "categoryId": 3,
+    "eventId": 605
+   }
+  ]
+ }
+]

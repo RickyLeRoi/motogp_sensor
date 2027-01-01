@@ -1,0 +1,46 @@
+{
+ "classification": {
+  "rider": [
+   {
+    "position": 1,
+    "points": 459,
+    "race_wins": 7,
+    "team_name": "Ducati Lenovo Team",
+    "rider": {
+     "id": "f55b433d-38b8-4d1d-bb3a-a709c82a0260",
+     "full_name": "Marc Marquez",
+     "number": 93,
+     "country": {
+      "iso": "ES",
+      "name": "Spain",
+      "region_iso": ""
+     }
+    },
+    "constructor": {
+     "id": "b9d93efb-3cd0-4681-9de4-c412a866d568",
+     "name": "Ducati"
+    }
+   },
+   {
+    "position": 2,
+    "points": 419,
+    "race_wins": 7,
+    "team_name": "Aprilia Racing",
+    "rider": {
+     "id": "ab06dbae-7d6e-47c3-b63f-b7ac6b7d3bcd",
+     "full_name": "Marco Bezzecchi",
+     "number": 72,
+     "country": {
+      "iso": "IT",
+      "name": "Italy",
+      "region_iso": ""
+     }
+    },
+    "constructor": {
+     "id": "10d5e2bc-4b0b-4875-b936-3962fbb1b877",
+     "name": "Aprilia"
+    }
+   }
+  ]
+ }
+}
